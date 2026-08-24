@@ -1,0 +1,12 @@
+{
+  "defaults": {
+    "timeout": 10,
+    "retries": 2,
+    "user_agent": "httpget/0.2"
+  },
+  "endpoints": {
+    "health": "http://localhost:8080/healthz",
+    "status": "http://localhost:8080/status",
+    "echo": "http://localhost:8080/echo"
+  }
+}
