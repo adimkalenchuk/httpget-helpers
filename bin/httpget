@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# httpget - curl wrapper that reports status code and phase timings.
+set -o pipefail
+
+SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(dirname -- "$SELF_DIR")
+# shellcheck source=../lib/curlwrap.sh
+. "$ROOT_DIR/lib/curlwrap.sh"
+# shellcheck source=../lib/report.sh
+. "$ROOT_DIR/lib/report.sh"
+
+usage() {
+  cat <<'EOF'
+usage: httpget [options] <url|alias>
+
+  -c FILE   config file (default: conf/httpget.json)
+  -X VERB   HTTP method (default: GET)
+  -H LINE   extra request header, repeatable
+  -t SECS   max time per attempt (default from config)
+  -r N      transport retries (default from config)
+  -o MODE   table (default), json, or plain
+  -q        quiet: print the status code only
+  -h        show this help
+
+exit: 0 ok 2xx, 2 usage or config error, 3 non-2xx response, 4 transport failure
+EOF
+}
+
+main() {
+  local config="$ROOT_DIR/conf/httpget.json"
+  local method="GET" mode="table" quiet=0
+  local timeout="" retries="" target=""
+  local -a headers=()
+
+  while getopts ":c:X:H:t:r:o:qh" opt; do
+    case "$opt" in
+      c) config="$OPTARG" ;;
+      X) method="$OPTARG" ;;
+      H) headers+=("$OPTARG") ;;
+      t) timeout="$OPTARG" ;;
+      r) retries="$OPTARG" ;;
+      o) mode="$OPTARG" ;;
+      q) quiet=1 ;;
+      h) usage; return 0 ;;
+      :) cw_err "option -$OPTARG needs a value"; return 2 ;;
+      *) cw_err "unknown option -$OPTARG"; return 2 ;;
+    esac
+  done
+  shift $((OPTIND - 1))
+  target="${1:-}"
+
+  if [ -z "$target" ]; then
+    usage >&2
+    return 2
+  fi
+
+  case "$mode" in
+    table|json|plain) ;;
+    *) cw_err "bad mode: $mode"; return 2 ;;
+  esac
+
+  [ -n "$timeout" ] || timeout=$(cw_cfg_get "$config" defaults.timeout "$CW_DEFAULT_TIMEOUT")
+  [ -n "$retries" ] || retries=$(cw_cfg_get "$config" defaults.retries "$CW_DEFAULT_RETRIES")
+
+  local ua
+  ua=$(cw_cfg_get "$config" defaults.user_agent "$CW_DEFAULT_UA")
+
+  case "$timeout" in
+    ''|*[!0-9]*) cw_err "timeout must be a whole number"; return 2 ;;
+  esac
+  case "$retries" in
+    ''|*[!0-9]*) cw_err "retries must be a whole number"; return 2 ;;
+  esac
+
+  local url
+  url=$(cw_resolve_target "$config" "$target")
+  if ! cw_valid_url "$url"; then
+    cw_err "not an http(s) target: ${url:-$target}"
+    return 2
+  fi
+
+  cw_build_args "$url" "$method" "$timeout" "$retries" "$ua"
+
+  local header
+  for header in "${headers[@]}"; do
+    CW_ARGS+=(--header "$header")
+  done
+
+  local out=""
+  if ! out=$(curl "${CW_ARGS[@]}" 2>/dev/null); then
+    if [ "$quiet" -eq 0 ]; then
+      rp_row "$target" 000 failed - - - -
+    fi
+    return 4
+  fi
+
+  cw_read_timing "$out"
+
+  local class status=0
+  class=$(cw_status_class "$CW_CODE")
+  case "$CW_CODE" in
+    2[0-9][0-9]) status=0 ;;
+    *) status=3 ;;
+  esac
+
+  if [ "$quiet" -eq 1 ]; then
+    printf '%s\n' "$CW_CODE"
+  elif [ "$mode" = "json" ]; then
+    rp_json "$target" "$CW_CODE" "$class"
+  elif [ "$mode" = "plain" ]; then
+    printf '%s %s\n' "$CW_CODE" "$(cw_fmt_seconds "$CW_TOTAL")"
+  else
+    rp_row "$target" "$CW_CODE" "$class" "$CW_DNS" "$CW_CONNECT" "$CW_TTFB" "$CW_TOTAL"
+  fi
+
+  return "$status"
+}
+
+main "$@"
